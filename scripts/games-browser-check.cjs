@@ -8,6 +8,7 @@ module.exports = async function (page, out) {
   await page.evaluate(() => {
     me = TEAMS.find((t) => !t.admin);
     scoreReady = true;
+    pwShotOpen = true; // Home keeps Score Shot behind a button since the November redesign
     scoreEntryReady = { 9: true };
     const g = S.gameweeks.find((g) => g.event === 9);
     g.status = "open";

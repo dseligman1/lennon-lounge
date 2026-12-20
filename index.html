@@ -858,9 +858,9 @@
 <script src="odds-model.js?v=20261107"></script>
 <script src="in-play-market.js?v=20261107b"></script>
 <script src="publication-ui.js?v=20261108b"></script>
-<script src="in-play-ui.js?v=20261108b"></script>
+<script src="in-play-ui.js?v=20261220"></script>
 <script src="autopilot-ui.js?v=20261127c"></script>
-<script src="player-ui.js?v=20261127"></script>
+<script src="player-ui.js?v=20261220"></script>
 <script>
 /* ================================================================
    LENNON LOUNGE v2.0 — Firebase-backed multi-device webapp
@@ -1962,53 +1962,69 @@ function computeMaxExposure(bets){
 // pool — the earlier "match odds only" restriction was a response to real production having
 // leftover test "BIG HAUL" markets that looked random, not a rule against special markets
 // generally; any market actually sitting in gw.specialMarkets[] is fair game again.
-// Fold count: always a 2-10 leg acca (never a single straight bet) — capped in practice by how
+// Fold count: a 2-10 leg acca — capped in practice by how
 // many distinct real fixtures + offered specials exist in the one gameweek Algo draws from.
-function genAlgoBet(state, myTeamId){
-  // In-play betting is coming soon (batch 4) — Algo only generates pre-match bets for now.
-  const gws=state.gameweeks.filter(g=>bettableNow(g)==='pre');
-  if(gws.length===0) return null;
-  const g=gws[gws.length-1];
-  const fixtures=g.matches.filter(m=>m.home&&m.away);
-  const offeredSpecials=g.specialMarkets||[];
-  if(fixtures.length===0 && offeredSpecials.length===0) return null;
-  const edge=state.settings.algoEdgePct;
-  const rnd=a=>a[Math.floor(Math.random()*a.length)];
-  const makers=[];
-  if(fixtures.length){
-    makers.push(()=>{
-      const m=rnd(fixtures);
-      const picks=['home','home','away','away','draw'];
-      const pick=rnd(picks);
-      const label= pick==='draw' ? `Draw — ${team(m.home).name} v ${team(m.away).name}` : `${team(pick==='home'?m.home:m.away).name} to WIN v ${team(pick==='home'?m.away:m.home).name}`;
-      // Exact published price — promo/week-boost still compose (those ARE the published price
-      // for that button), just no separate algo-only discount baked into the leg itself.
-      const odds=promoPrice(g.id,m.id,pick) ?? weekBoostPrice(g,m,pick) ?? m.odds[pick];
-      return {type:'match', gwId:g.id, matchId:m.id, pick, odds, label};
-    });
-  }
-  if(offeredSpecials.length){
-    makers.push(()=>{
-      const m=rnd(offeredSpecials);
-      return {type:'special', gwId:g.id, marketId:m.id, kind:m.kind, teamId:m.teamId||undefined, matchId:m.matchId||undefined, line:m.line, dir:m.dir, odds:m.odds, label:m.label};
-    });
-  }
-  const n=Math.min(fixtures.length+offeredSpecials.length, rnd([2,2,2,2,3,3,3,4,4,5,6,7,8,9,10]));
-  const legs=[]; let guard=0;
-  while(legs.length<n && guard++<40){
-    const leg=rnd(makers)();
-    if(leg.type==='match' && legs.some(l=>l.type==='match'&&l.matchId===leg.matchId)) continue;
-    if(leg.type==='special' && legs.some(l=>l.type==='special'&&l.marketId===leg.marketId)) continue;
-    // Anti-match-fixing: never generate a leg against the integrity rule for the acting player's own team
-    if(myTeamId && slipViolatesIntegrity([leg], myTeamId)) continue;
-    legs.push(leg);
-  }
-  if(legs.length<2) return null; // never offer a single-leg Algo bet
+// 2026-12-20 (Dan): whenever anyone can bet, they can use the Algo. It draws from pre-match odds
+// or the live in-play market, whichever is open (the tab you're on wins if both are), and falls
+// back to a single only when one pick is all that's left.
+function algoPrice(legOdds, settings){
+  if(legOdds.length===1) return legOdds[0]; // a single is just the published price
+  const edge=settings&&settings.algoEdgePct!=null?settings.algoEdgePct:20;
   // The house edge is applied exactly once, here, to the raw combined product — never baked
   // into an individual leg's displayed price.
-  const rawProduct=legs.reduce((a,l)=>a*l.odds,1);
-  const odds=Math.max(1.05, Math.round(rawProduct*(1-edge/100)*100)/100);
-  return {gwId:g.id, legs, odds, n:legs.length};
+  return Math.max(1.05, Math.round(legOdds.reduce((a,o)=>a*o,1)*(1-edge/100)*100)/100);
+}
+// Everything this player can back in one gameweek, one entry per fixture/special, each holding its
+// allowed legs at the exact published price. Own-team integrity rule applied here.
+function algoOptions(g, mode, myTeamId){
+  const ok=l=>l.odds>0&&!(myTeamId&&slipViolatesIntegrity([l], myTeamId));
+  const picks=['home','away','draw'];
+  if(mode==='inplay'){
+    const market=inPlayPublished(g.id), now=Date.now();
+    return {specials:[], matches:Object.keys(market&&market.matches||{}).map(id=>picks.map(p=>inPlayLeg(market,g.id,id,p))
+      .filter(l=>!LennonInPlay.legError(market,l,now)&&ok(l))).filter(x=>x.length)};
+  }
+  return {
+    matches:g.matches.filter(m=>m.home&&m.away&&m.odds).map(m=>picks.map(pick=>({
+      type:'match', gwId:g.id, matchId:m.id, pick,
+      // Exact published price — promo/week-boost still compose (those ARE the published price).
+      odds:promoPrice(g.id,m.id,pick) ?? weekBoostPrice(g,m,pick) ?? m.odds[pick],
+      label:pick==='draw' ? `Draw — ${team(m.home).name} v ${team(m.away).name}` : `${team(pick==='home'?m.home:m.away).name} to WIN v ${team(pick==='home'?m.away:m.home).name}`
+    })).filter(ok)).filter(x=>x.length),
+    specials:(g.specialMarkets||[]).map(m=>[{type:'special', gwId:g.id, marketId:m.id, kind:m.kind, teamId:m.teamId||undefined, matchId:m.matchId||undefined, line:m.line, dir:m.dir, odds:m.odds, label:m.label}].filter(ok)).filter(x=>x.length)
+  };
+}
+// Which odds the Algo would use right now: {mode, g, options}, or null when nothing is bettable.
+function algoSource(state, myTeamId, prefer){
+  for(const mode of prefer==='inplay'?['inplay','pre']:['pre','inplay']){
+    const gws=state.gameweeks.filter(g=>mode==='pre'?bettableNow(g)==='pre':g.status!=='settled'&&LennonInPlay.isOpen(inPlayPublished(g.id),Date.now()));
+    for(const g of gws.reverse()){
+      const options=algoOptions(g,mode,myTeamId);
+      if(options.matches.length+options.specials.length) return {mode,g,options};
+    }
+  }
+  return null;
+}
+function genAlgoBet(state, myTeamId, prefer){
+  const src=algoSource(state,myTeamId,prefer);
+  if(!src) return null;
+  const rnd=a=>a[Math.floor(Math.random()*a.length)];
+  const {matches,specials}=src.options, total=matches.length+specials.length;
+  const bet=legs=>({gwId:src.g.id, mode:src.mode, legs, odds:algoPrice(legs.map(l=>l.odds),state.settings), n:legs.length});
+  // Short in-play prices can multiply out, after the edge, to less than one leg pays on its own.
+  // Respin those; if nothing better turns up, offer the best-priced pick as a single.
+  for(let tries=0; total>1&&tries<30; tries++){
+    const n=Math.min(total, rnd([2,2,2,2,3,3,3,4,4,5,6,7,8,9,10]));
+    const left=[matches.slice(),specials.slice()], legs=[];
+    while(legs.length<n){
+      const pool=rnd(left.filter(x=>x.length));
+      const opts=pool.splice(Math.floor(Math.random()*pool.length),1)[0];
+      legs.push(rnd(opts.flatMap(l=>l.pick==='draw'?[l]:[l,l]))); // wins twice as likely as draws
+    }
+    const b=bet(legs);
+    if(b.odds>Math.max(...legs.map(l=>l.odds))) return b;
+  }
+  return bet([[...matches,...specials].flat().reduce((a,l)=>l.odds>a.odds?l:a)]);
 }
 
 /* ================================================================
@@ -2630,61 +2646,29 @@ function setupPinInputs() {
    (embedded after part2_core.txt in the <script> block)
    ================================================================ */
 
-/* ---- Algo Zone ---- */
-function vAlgoZone(){
-  const live=publishedGws().some(g=>bettableNow(g)&&g.matches.some(m=>m.home&&m.away));
-  return `<div class="algozone">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-      <div><span class="display" style="font-size:20px;background:linear-gradient(135deg,var(--violet),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent">⚡ THE ALGO</span>
-      <div class="muted small">Can't decide? Let the machine cook. Smash generate, keep what you like.</div></div>
-      <button class="btn hot" onclick="spinAlgo()" ${live?'':'disabled'}>🎰 ${algoCurrent?'Spin again':'Generate me a bet'}</button>
-    </div>
-    ${algoCurrent?`<div class="algocard" id="algoCard">
-      <div class="roll">
-        <div class="muted small" style="text-transform:uppercase;letter-spacing:1px;font-weight:800;margin-bottom:8px">${algoCurrent.n===1?'⚡ Algo single':'⚡ Algo '+algoCurrent.n+'-leg special'} · ${esc(gw(algoCurrent.gwId).name)}</div>
-        ${algoCurrent.legs.map(l=>`<div style="padding:4px 0;font-weight:700;font-size:14px">› ${esc(l.label)} <span class="muted mono">@ ${fmtOdds(l.odds)}</span></div>`).join('')}
-        <div style="margin-top:10px">Combined odds <span class="algoodds gradtxt mono">${fmtOdds(algoCurrent.odds)}</span></div>
-      </div>
-      <div class="formrow" style="justify-content:center;margin-top:12px;margin-bottom:0">
-        <div><label>Stake £</label><input id="algoStake" type="number" min="1" value="${algoStakeVal}" style="width:90px;font-weight:800" oninput="algoStakeVal=parseFloat(this.value)||0;var r=document.getElementById('algoRet');if(r)r.textContent='£'+(algoStakeVal*${algoCurrent.odds}).toFixed(2)"></div>
-        <span class="small muted">returns <b class="mono" id="algoRet" style="color:var(--teal)">${GBP(algoStakeVal*algoCurrent.odds)}</b></span>
-      </div>
-      <div class="algoactions">
-        <button class="btn secondary" onclick="spinAlgo()">❌ Nah, next</button>
-        <button class="btn ghost" onclick="acceptAlgo()">＋ Add to slip</button>
-        <button class="btn hot" onclick="placeAlgoBet()">🔥 BOSH — place bet</button>
-      </div>
-    </div>`:''}
-  </div>`;
-}
-
-function spinAlgo(){
-  const b=genAlgoBet(S, me.id);
-  if(!b){ toast('No live gameweek to generate from', true); return; }
-  algoCurrent=b; render();
-  const card=document.getElementById('algoCard');
-  if(card){ card.classList.add('spinning'); setTimeout(()=>{const c=document.getElementById('algoCard');c&&c.classList.remove('spinning');},650); }
-}
-
-function acceptAlgo(){
-  if(!algoCurrent) return;
-  slipBundles.push({gwId:algoCurrent.gwId, legs:algoCurrent.legs.map(l=>({...l})), odds:algoCurrent.odds, stake:algoStakeVal||10});
-  algoCurrent=null; render(); toast('Algo bet added to your slip as its own bet ⚡');
-}
-
-function placeAlgoBet(){
-  if(!algoCurrent) return;
-  const stake=parseFloat(document.getElementById('algoStake').value)||0;
-  if(stake<S.settings.minStake){ toast('Enter a stake',true); return; }
-  algoStakeVal=stake;
-  submitBet({gwId:algoCurrent.gwId, legs:algoCurrent.legs.map(l=>({...l})), effOdds:algoCurrent.odds, stake, viaAlgo:true});
-  algoCurrent=null;
-}
-
-function placeBundle(i){
+async function placeBundle(i){
   const bd=slipBundles[i];
   if(!bd||!(bd.stake>=S.settings.minStake)){ toast('Enter a stake',true); return; }
-  if(submitBet({gwId:bd.gwId, legs:bd.legs.map(l=>({...l})), effOdds:bd.odds, stake:bd.stake, viaAlgo:true})) slipBundles.splice(i,1);
+  if(await submitAlgoBet(bd,bd.stake)) slipBundles=slipBundles.filter(b=>b!==bd);
+}
+// Why an Algo bet can't be placed any more (null = fine).
+function algoBetError(bd){
+  if(bd.legs.some(l=>l.marketRevision)) return inPlayBetError({gwId:bd.gwId,legs:bd.legs,inplay:true})?'These in-play odds have moved or closed. Spin again for current prices.':null;
+  return bettableNow(gw(bd.gwId))==='pre'?null:'Pre-match betting has closed on this one. Spin again for current prices.';
+}
+let algoPlacing=false; // the in-play price check is async, so a double tap must not place twice
+async function submitAlgoBet(bd, stake){
+  if(algoPlacing) return false;
+  algoPlacing=true;
+  try{
+    const inplay=bd.legs.some(l=>l.marketRevision);
+    if(inplay&&!await freshenInPlayLegs(bd.gwId,bd.legs)) return false;
+    const error=algoBetError(bd);
+    if(error){ toast(error,true); render(); return false; }
+    if(!submitBet({gwId:bd.gwId, legs:bd.legs.map(l=>({...l})), effOdds:bd.odds, stake, viaAlgo:true})) return false;
+    if(inplay) confirmInPlaySaved();
+    return true;
+  } finally { algoPlacing=false; }
 }
 
 /* ---- Anti-match-fixing integrity check ----
@@ -2862,7 +2846,7 @@ function vBuilderClassic(){
     </div>
     ${seasonBetsSummaryCard()}
     ${builderSec==='pre'?bespokeRequestCard():''}
-    ${builderSec==='pre'?vAlgoZone():''}
+    ${vAlgoZone()}
     ${builderSec==='inplay'?`${inPlayWeeks().map(g=>inPlayBoard(g)).join('')||'<div class="card"><p>No in-play market published yet.</p></div>'}${mobile?`<div class="slip" style="position:static">${slipHtml}</div>`:''}`:`
     ${list.length===0?`<div class="card"><h3>😴 Nothing open for pre-match betting</h3><p class="muted">The house has not published a board yet.</p></div>`:''}
     ${paused.length?paused.map(g=>`<div class="card"><h3>⏸ ${esc(g.name)}</h3><p class="muted">Cutoff passed — betting is paused until first kick-off${g.kickoff?' ('+fmtDT(g.kickoff)+')':''}, then In-Play opens.</p></div>`).join(''):''}
@@ -3030,17 +3014,16 @@ function vSlip(){
     <button id="slipPlaceBtn" class="btn big" style="width:100%" onclick="placeBet()" ${stake>0&&ctx.ok&&true?'':'disabled'}>PLACE BET · ${GBP(stake)}</button>`;
   }
   slipBundles.forEach((bd,bi)=>{
-    const g=gw(bd.gwId); const mode=bettableNow(g);
+    const error=algoBetError(bd), inplay=bd.legs.some(l=>l.marketRevision);
     html+=`<div style="margin-top:16px;border-top:1px dashed var(--line);padding-top:12px">
-      <div style="display:flex;justify-content:space-between;align-items:center"><span class="muted small" style="font-weight:800;text-transform:uppercase;letter-spacing:.6px">⚡ Algo bet · standalone</span><button class="x" onclick="slipBundles.splice(${bi},1);render()">×</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><span class="muted small" style="font-weight:800;text-transform:uppercase;letter-spacing:.6px">⚡ Algo bet · ${inplay?'🔴 in-play':'standalone'}</span><button class="x" onclick="slipBundles.splice(${bi},1);render()">×</button></div>
       ${bd.legs.map(l=>`<div class="slipleg"><span>${esc(l.label)}</span><b class="mono">${fmtOdds(l.odds)}</b></div>`).join('')}
       <div class="formrow" style="margin-top:8px;margin-bottom:6px">
         <div><label>Stake £</label><input type="number" min="1" value="${bd.stake}" style="width:90px;font-weight:800" onchange="slipBundles[${bi}].stake=parseFloat(this.value)||0;render()"></div>
         <div class="small muted">@ <b class="mono">${fmtOdds(bd.odds)}</b> · returns <b class="mono" style="color:var(--teal)">${GBP((bd.stake||0)*bd.odds)}</b></div>
       </div>
-      ${!mode?`<div class="small" style="color:var(--pink);margin-bottom:6px">⚠ Betting closed for ${esc(g.name)}</div>`:''}
-      ${mode==='inplay'?`<div class="small" style="color:var(--pink);margin-bottom:6px">This pre-match Algo bundle has expired. Choose current prices in In-Play.</div>`:''}
-      <button class="btn hot" style="width:100%" onclick="placeBundle(${bi})" ${bd.stake>0&&mode==='pre'?'':'disabled'}>PLACE ALGO BET · ${GBP(bd.stake||0)}</button>
+      ${error?`<div class="small" style="color:var(--pink);margin-bottom:6px">⚠ ${esc(error)}</div>`:''}
+      <button class="btn hot" style="width:100%" onclick="placeBundle(${bi})" ${bd.stake>0&&!error?'':'disabled'}>PLACE ALGO BET · ${GBP(bd.stake||0)}</button>
     </div>`;
   });
   return html+'</div>';
@@ -3072,14 +3055,24 @@ function updateSlipStakeUI(){
   if(btn){ btn.disabled=!(stake>0&&ctx.ok&&true); btn.textContent='PLACE BET · '+GBP(stake); }
 }
 
+async function freshenInPlayLegs(gwId, legs){
+  try{await refreshInPlay(gwId);}catch(e){toast("Cannot verify current in-play odds. Reconnect and try again.",true);return false;}
+  // An admin can move a live market's cutoff without changing its revision; carry the current
+  // cutoff onto the legs so approval checks the bet against the cutoff it was actually placed under.
+  const live=inPlayPublished(gwId);
+  if(live) legs.forEach(l=>{ if(l.marketRevision===live.revision) l.marketCutoff=live.cutoff; });
+  return true;
+}
+// In-play bets are checked by the database against the live market (server time), so a bet
+// made in the last seconds can be refused. Write now and say so, rather than "Bet placed" and
+// the bet silently disappearing on the next refresh.
+function confirmInPlaySaved(){
+  flush().catch(()=>{ toast('Bet NOT placed: the in-play market closed or changed before it saved. Check the latest odds.',true); resyncFromServer(); });
+}
 async function placeBet(){
   const inplaySlip=slip.some(l=>l.marketRevision);
   if(inplaySlip){
-    try{await refreshInPlay(slip[0].gwId);}catch(e){toast("Cannot verify current in-play odds. Reconnect and try again.",true);return;}
-    // An admin can move a live market's cutoff without changing its revision; carry the current
-    // cutoff onto the legs so approval checks the bet against the cutoff it was actually placed under.
-    const live=inPlayPublished(slip[0].gwId);
-    if(live) slip.forEach(l=>{ if(l.marketRevision===live.revision) l.marketCutoff=live.cutoff; });
+    if(!await freshenInPlayLegs(slip[0].gwId,slip)) return;
   }
   const stake=parseFloat(document.getElementById('stakeInput').value);
   if(!stake||stake<S.settings.minStake){ toast('Enter a stake',true); return; }
@@ -3093,10 +3086,7 @@ async function placeBet(){
     if(tok) tok.used=true;
     if(freeTok) freeTok.used=true;
     slip=[]; slipDuplicateOf=null;
-    // In-play bets are checked by the database against the live market (server time), so a bet
-    // made in the last seconds can be refused. Write now and say so, rather than "Bet placed" and
-    // the bet silently disappearing on the next refresh.
-    if(inplaySlip) flush().catch(()=>{ toast('Bet NOT placed: the in-play market closed or changed before it saved. Check the latest odds.',true); resyncFromServer(); });
+    if(inplaySlip) confirmInPlaySaved();
     else save();
   }
 }
@@ -4261,16 +4251,21 @@ function sendChat(){
 
 /* ---- vAlgoZone ---- */
 function vAlgoZone(){
-  const live=publishedGws().some(g=>bettableNow(g)==='pre'&&g.matches.some(m=>m.home&&m.away));
+  const src=algoSource(S,me.id,builderSec);
+  const stale=algoCurrent&&algoBetError(algoCurrent);
+  const using=!src?"😴 Betting is closed right now. The Algo is back as soon as odds are released."
+    :src.mode==='inplay'?`🔴 Using live in-play odds · ${esc(src.g.name)} · closes ${fmtDT(inPlayPublished(src.g.id).cutoff)}`
+    :`📅 Using pre-match odds · ${esc(src.g.name)}`;
   return `<div class="algozone">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <div><span class="display" style="font-size:20px;background:linear-gradient(135deg,var(--violet),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent">⚡ THE ALGO</span>
-      <div class="muted small">Can't decide? Let the machine cook. Smash generate, keep what you like.</div></div>
-      <button class="btn hot" onclick="spinAlgo()" ${live?'':'disabled'}>🎰 ${algoCurrent?'Spin again':'Generate me a bet'}</button>
+      <div class="muted small">Can't decide? Let the machine cook. Smash generate, keep what you like.</div>
+      <div class="small" style="margin-top:4px;font-weight:700">${using}</div></div>
+      <button class="btn hot" onclick="spinAlgo()" ${src?'':'disabled'}>🎰 ${algoCurrent?'Spin again':'Generate me a bet'}</button>
     </div>
     ${algoCurrent?`<div class="algocard" id="algoCard">
       <div class="roll">
-        <div class="muted small" style="text-transform:uppercase;letter-spacing:1px;font-weight:800;margin-bottom:8px">${algoCurrent.n===1?'⚡ Algo single':'⚡ Algo '+algoCurrent.n+'-leg special'} · ${esc(gw(algoCurrent.gwId).name)}</div>
+        <div class="muted small" style="text-transform:uppercase;letter-spacing:1px;font-weight:800;margin-bottom:8px">${algoCurrent.n===1?'⚡ Algo single':'⚡ Algo '+algoCurrent.n+'-leg special'} · ${esc(gw(algoCurrent.gwId).name)}${algoCurrent.mode==='inplay'?' · 🔴 in-play':''}</div>
         ${algoCurrent.legs.map(l=>`<div style="padding:4px 0;font-weight:700;font-size:14px">› ${esc(l.label)} <span class="muted mono">@ ${fmtOdds(l.odds)}</span></div>`).join('')}
         <div style="margin-top:10px">Combined odds <span class="algoodds gradtxt mono">${fmtOdds(algoCurrent.odds)}</span></div>
       </div>
@@ -4278,17 +4273,18 @@ function vAlgoZone(){
         <div><label>Stake £</label><input id="algoStake" type="number" min="1" value="${algoStakeVal}" style="width:90px;font-weight:800" oninput="algoStakeVal=parseFloat(this.value)||0;var r=document.getElementById('algoRet');if(r)r.textContent='£'+(algoStakeVal*${algoCurrent.odds}).toFixed(2)"></div>
         <span class="small muted">returns <b class="mono" id="algoRet" style="color:var(--teal)">${GBP(algoStakeVal*algoCurrent.odds)}</b></span>
       </div>
+      ${stale?`<div class="small" style="color:var(--pink);text-align:center;margin:8px 0 2px">⚠ ${esc(stale)}</div>`:''}
       <div class="algoactions">
         <button class="btn secondary" onclick="spinAlgo()">❌ Nah, next</button>
-        <button class="btn ghost" onclick="acceptAlgo()">＋ Add to slip</button>
-        <button class="btn hot" onclick="placeAlgoBet()">🔥 BOSH — place bet</button>
+        <button class="btn ghost" onclick="acceptAlgo()" ${stale?'disabled':''}>＋ Add to slip</button>
+        <button class="btn hot" onclick="placeAlgoBet()" ${stale?'disabled':''}>🔥 BOSH — place bet</button>
       </div>
     </div>`:''}
   </div>`;
 }
 function spinAlgo(){
-  const b=genAlgoBet(S, me.id);
-  if(!b){ toast('No live gameweek to generate from',true); return; }
+  const b=genAlgoBet(S, me.id, builderSec);
+  if(!b){ algoCurrent=null; render(); toast('Betting is closed right now',true); return; }
   algoCurrent=b; render();
   const card=document.getElementById('algoCard');
   if(card){ card.classList.add('spinning'); setTimeout(()=>{const c=document.getElementById('algoCard');c&&c.classList.remove('spinning');},650); }
@@ -4298,13 +4294,12 @@ function acceptAlgo(){
   slipBundles.push({gwId:algoCurrent.gwId,legs:algoCurrent.legs.map(l=>({...l})),odds:algoCurrent.odds,stake:algoStakeVal||10});
   algoCurrent=null; render(); toast('Algo bet added to your slip as its own bet ⚡');
 }
-function placeAlgoBet(){
+async function placeAlgoBet(){
   if(!algoCurrent) return;
-  const stake=parseFloat(document.getElementById('algoStake').value)||0;
+  const bet=algoCurrent, stake=parseFloat(document.getElementById('algoStake').value)||0;
   if(stake<S.settings.minStake){ toast('Enter a stake',true); return; }
   algoStakeVal=stake;
-  submitBet({gwId:algoCurrent.gwId,legs:algoCurrent.legs.map(l=>({...l})),effOdds:algoCurrent.odds,stake,viaAlgo:true});
-  algoCurrent=null;
+  if(await submitAlgoBet(bet,stake)&&algoCurrent===bet) algoCurrent=null;
 }
 
 /* ================================================================
@@ -5159,9 +5154,7 @@ function officialOddsCheck(bet, state){
   if(bet.algo){
     // Mirrors genAlgoBet()'s own combine formula exactly (batch 44/45): edge applied once to
     // the raw product of currently-published leg prices, NOT combinedOdds()/accaEdgeByLegs.
-    const edge=(state.settings&&state.settings.algoEdgePct!=null)?state.settings.algoEdgePct:20;
-    const rawProduct=officialLegOdds.reduce((a,b)=>a*b,1);
-    official=Math.max(1.05, Math.round(rawProduct*(1-edge/100)*100)/100);
+    official=algoPrice(officialLegOdds, state.settings);
   } else {
     official=combinedOdds(officialLegOdds, state.settings);
     // A reward odds-boost (batch 17) composes on top of the board price, same formula as

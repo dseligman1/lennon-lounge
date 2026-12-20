@@ -211,6 +211,15 @@ function pwCopyCards(g) {
   return cards;
 }
 
+// Open the Algo on whichever odds are live (pre-match first) and spin it.
+function pwSpinAlgo() {
+  const src = algoSource(S, me.id, "pre");
+  builderSec = src ? src.mode : "pre";
+  pwCoupon = "algo";
+  go("builder");
+  setTimeout(spinAlgo, 80);
+}
+
 /* ---------- Home ---------- */
 function vHome() {
   pwCss();
@@ -246,14 +255,16 @@ function vHome() {
 
   // ② Your bet
   let s2;
-  const algoBtn = `<button class="btn secondary small" onclick="pwCoupon='algo';go('builder');setTimeout(spinAlgo,80)">🎰 The Algo</button>`;
+  const algoBtn = `<button class="btn secondary small" onclick="pwSpinAlgo()">🎰 The Algo</button>`;
   if (g) {
     const onG = mine.filter((b) => b.gwId === g.id && !PW_GONE.includes(b.status));
     const ret = onG.reduce((t, b) => t + (b.stake || 0) * (b.effOdds || 0), 0);
     s2 = onG.length
-      ? { cls: "done", dot: "✓", t: `You've got ${onG.length} bet${onG.length === 1 ? "" : "s"} on`, p: `Could return <b style="color:var(--teal)">${GBP(ret)}</b> if ${onG.length === 1 ? "it lands" : "they all land"}.`, btn: `<button class="btn small" onclick="pwCoupon='matches';go('builder')">⚽ Build another</button><button class="btn secondary small" onclick="myBetsSec='active';go('mybets')">My bets</button>` }
+      ? { cls: "done", dot: "✓", t: `You've got ${onG.length} bet${onG.length === 1 ? "" : "s"} on`, p: `Could return <b style="color:var(--teal)">${GBP(ret)}</b> if ${onG.length === 1 ? "it lands" : "they all land"}.`, btn: `<button class="btn small" onclick="pwCoupon='matches';go('builder')">⚽ Build another</button><button class="btn secondary small" onclick="myBetsSec='active';go('mybets')">My bets</button>${algoBtn}` }
       : { cls: "todo", dot: "2", t: "Get a bet on", p: "Copy a mate's bet, tap a price below, or build your own.", btn: `<button class="btn small" onclick="pwCoupon='matches';go('builder')">⚽ Build a bet</button>${algoBtn}` };
-  } else if (live) s2 = { cls: "done", dot: "✓", t: "Betting's closed", p: `${esc(live.name)} is under way. In-Play may have prices.`, btn: `<button class="btn secondary small" onclick="builderSec='inplay';go('builder')">🔴 In-Play</button>` };
+  } else if (algoSource(S, me.id, "inplay"))
+    s2 = { ...(live && mine.some((b) => b.gwId === live.id && !PW_GONE.includes(b.status)) ? { cls: "done", dot: "✓" } : { cls: "todo", dot: "2" }), t: "Bet in-play", p: "In-play prices are open. Pick your own or let The Algo build one.", btn: `<button class="btn small" onclick="builderSec='inplay';go('builder')">🔴 In-Play</button>${algoBtn}` };
+  else if (live) s2 = { cls: "done", dot: "✓", t: "Betting's closed", p: `${esc(live.name)} is under way. In-Play may have prices.`, btn: `<button class="btn secondary small" onclick="builderSec='inplay';go('builder')">🔴 In-Play</button>` };
   else s2 = { cls: "", dot: "2", t: "Get a bet on", p: "The odds land about 24 hours before the first kick-off. You'll get a notification.", btn: "" };
 
   // ③ Follow it live
