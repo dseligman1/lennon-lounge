@@ -21,6 +21,7 @@ const fs = require("node:fs"),
         viewport: { width: 1280, height: 900 },
       }),
       errors = [];
+    page.setDefaultTimeout(8000);
     page.on("pageerror", (e) => errors.push(e.message));
     if (process.argv.includes("--production")) {
       await page.goto(
@@ -176,6 +177,33 @@ const fs = require("node:fs"),
         fullPage: true,
       });
     }
+    // The Algo builds from the live in-play prices (2026-12-20).
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => render());
+      await page.getByRole("button", { name: /Generate me a bet|Spin again/ }).click();
+      assert.equal(await page.evaluate(() => algoCurrent.mode), "inplay");
+      assert.ok(await page.locator("#algoCard").getByText("IN-PLAY ·").count());
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > innerWidth + 1,
+        ),
+        false,
+      );
+      await page.waitForTimeout(700);
+      await page.locator(".algozone").screenshot({
+        path: path.join(out, `algo-inplay-${width}.png`),
+      });
+    }
+    await page.getByRole("button", { name: /Add to slip/ }).click();
+    assert.equal(
+      await page.getByRole("button", { name: /PLACE ALGO BET/ }).isDisabled(),
+      false,
+    );
+    await page.evaluate(() => {
+      slipBundles = [];
+      render();
+    });
     await page.getByRole("button", { name: /HOME/ }).first().click();
     assert.ok(await page.locator("#slipPlaceBtn").count());
     for (const edition of ["odds", "inplay", "recap"]) {

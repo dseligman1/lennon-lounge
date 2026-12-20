@@ -426,16 +426,15 @@ async function withdrawInPlay(id) {
     toast(e.message, true);
   }
 }
-function addInPlayLeg(id, matchId, pick) {
-  const market = inPlayPublished(id),
-    m = market?.matches?.[matchId];
-  if (!m) return;
-  const leg = {
+// A slip leg at the live market's exact price. Shared by the In-Play board and the Algo.
+function inPlayLeg(market, gwId, matchId, pick) {
+  const m = market.matches[matchId];
+  return {
     type: "match",
-    gwId: id,
+    gwId,
     matchId,
     pick,
-    odds: m.odds[pick],
+    odds: m.odds?.[pick],
     marketRevision: market.revision,
     marketCutoff: market.cutoff,
     label:
@@ -444,6 +443,11 @@ function addInPlayLeg(id, matchId, pick) {
         ? `Draw: ${team(m.home).name} v ${team(m.away).name}`
         : `${team(pick === "home" ? m.home : m.away).name} to WIN`),
   };
+}
+function addInPlayLeg(id, matchId, pick) {
+  const market = inPlayPublished(id);
+  if (!market?.matches?.[matchId]) return;
+  const leg = inPlayLeg(market, id, matchId, pick);
   const error = LennonInPlay.legError(market, leg, Date.now());
   if (error) {
     toast(error, true);

@@ -1,5 +1,20 @@
 # Lennon Lounge v2 — Feature Build Progress
 
+## ROUND 24 — The Algo works in-play too, 2026-12-20
+- Dan: whenever anyone can bet on something, they can use the Algo, with in-play odds as the base. It had
+  been pre-match only since in-play was a "coming soon" placeholder.
+- `genAlgoBet(state, team, prefer)` draws from pre-match or the live in-play market, whichever is open; the
+  current tab wins if both are. Suspended/OFF picks and own-team-blocked picks are never used. Same single
+  `algoEdgePct` on the combined price (`algoPrice()`, shared with the Bet Review price check).
+- Falls back to a single at its published price if one pick is all that's left, or if short prices would
+  multiply out to less than one leg pays alone. Otherwise still 2-10 legs.
+- In-play Algo bets go through the same steps as a manual in-play bet (fresh market check, current cutoff on
+  the legs, immediate save). If prices move after a spin, the card and slip say so and can't be placed.
+- Shown on the In-Play tab and in Home step 2 (also once you already have a bet on). Says which odds it is
+  using, or that betting is closed. Season markets are separate and not covered.
+- Removed the dead duplicate Algo functions. Tests: tests/algo.test.cjs (7); browser-smoke.cjs covers it and
+  its Score Shot step works again (it had been failing since the ROUND 23 Home redesign).
+
 ## ROUND 23 — player Home + Bet Builder redesign ("Your week"), 2026-11-27
 - Why: Home was ~5 phone screens, Bet Builder ~5.6, a promo pop-up covered every page, and only 2 of 10
   players had ever bet. Dan reviewed three options (outputs/2026-11-27-player-redesign/) and picked B,
